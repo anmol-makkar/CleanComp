@@ -2,9 +2,6 @@
 \# CleanComp for Adobe After Effects
 
 A lightweight, dockable ScriptUI panel to clean messy After Effects projects and speed up timeline playback without heavy background plugin overhead.
-
-![CleanComp Demo](demo.gif)
-
 ## Features
 - **1. Scan Project:** Finds unused items, duplicate imports, >4K footage, and heavy expressions.
 - **2. Clean & Merge:** Merges duplicate footage and removes unused items inside the **AE Project panel only** (never deletes files on your hard drive).
