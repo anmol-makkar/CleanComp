@@ -1,5 +1,5 @@
 # CleanComp
-\# CleanComp for Adobe After Effects
+# CleanComp for Adobe After Effects
 
 A lightweight, dockable ScriptUI panel to clean messy After Effects projects and speed up timeline playback without heavy background plugin overhead.
 ## Features
