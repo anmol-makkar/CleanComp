@@ -9,6 +9,8 @@ A lightweight, dockable ScriptUI panel to clean messy After Effects projects and
 - **4. Freeze / Unfreeze Expressions:** Bakes heavy expressions (`sourceRectAtTime`, `sampleImage`, `valueAtTime`) into keyframes for faster previews and backs up the code in layer comments so you can restore it anytime.
 - **5. Purge All Memory & Cache:** Clears AE memory and disk caches immediately.
 
+![Demo](demo.gif)
+
 ## Lightweight Performance Footprint
 Built with native ExtendScript / ScriptUI (no heavy CEP browser processes or background daemons):
 - **Idle RAM:** ~5–15 MB above base After Effects
