@@ -1,563 +1,704 @@
-(function buildCleanComp(thisObj) {
-    // 1. Lightweight native ScriptUI panel
-    var win = (thisObj instanceof Panel)
-        ? thisObj
-        : new Window("palette", "CleanComp v1.0", undefined, { resizeable: true });
+/*
+ * CleanComp v1.1.0
+ * Lightweight cross-platform ScriptUI panel for Adobe After Effects
+ * License: MIT
+ */
+(function (thisObj) {
+    var SCRIPT_VERSION = "v1.1";
+    var IS_MAC = ($.os.toLowerCase().indexOf("mac") !== -1);
+    var FREEZE_JSON_TAG = "/*CLEANCOMP_PROPS_V2:";
+    var FREEZE_JSON_END = ":END_CLEANCOMP_PROPS*/";
 
-    win.orientation = "column";
-    win.alignChildren = ["fill", "top"];
-    win.spacing = 8;
-    win.margins = 10;
+    var COLORS = {
+        bg: [0.10, 0.10, 0.10, 1],
+        card: [0.14, 0.14, 0.14, 1],
+        border: [0.22, 0.22, 0.22, 1],
+        text: [0.95, 0.95, 0.95, 1],
+        muted: [0.62, 0.62, 0.62, 1]
+    };
 
-    var C_BG_DARK   = [0.11, 0.12, 0.14, 1];
-    var C_TEXT_MAIN = [0.95, 0.96, 0.98, 1];
-    var C_TEXT_DIM  = [0.85, 0.88, 0.93, 1];
-    var C_ACCENT    = [0.25, 0.62, 1.00, 1];
+    var HEAVY_REGEX = /(sourceRectAtTime|sampleImage|valueAtTime|velocityAtTime|speedAtTime|wiggle|smooth|loopOut|loopIn|length\s*\(|linear\s*\(|ease\s*\(|nearestKey|toComp|fromComp|toWorld|fromWorld)/i;
 
-    var winGfx = win.graphics;
-    winGfx.backgroundColor = winGfx.newBrush(winGfx.BrushType.SOLID_COLOR, C_BG_DARK);
+    var state = {
+        draftSnapshot: [],
+        lastScan: {
+            expressions: 0,
+            heavyExpressions: 0,
+            duplicates: 0,
+            unused: 0,
+            emptyComps: 0,
+            over4K: 0,
+            report: ""
+        }
+    };
 
-    // --- HEADER BAR ---
-    var grpHeader = win.add("group");
-    grpHeader.orientation = "row";
-    grpHeader.alignChildren = ["fill", "center"];
-    grpHeader.margins = [2, 0, 2, 2];
+    function safeSetBg(ctrl, rgba) {
+        if (IS_MAC || !ctrl || !ctrl.graphics) return;
+        try {
+            ctrl.graphics.backgroundColor = ctrl.graphics.newBrush(ctrl.graphics.BrushType.SOLID_COLOR, rgba);
+        } catch (e) {}
+    }
 
-    var lblTitle = grpHeader.add("statictext", undefined, "CLEANCOMP");
-    lblTitle.alignment = ["left", "center"];
-    lblTitle.graphics.font = ScriptUI.newFont("Segoe UI", "BOLD", 14);
-    lblTitle.graphics.foregroundColor = lblTitle.graphics.newPen(
-        lblTitle.graphics.PenType.SOLID_COLOR, C_TEXT_MAIN, 1
-    );
+    function safeSetFg(ctrl, rgba) {
+        if (IS_MAC || !ctrl || !ctrl.graphics) return;
+        try {
+            ctrl.graphics.foregroundColor = ctrl.graphics.newPen(ctrl.graphics.PenType.SOLID_COLOR, rgba, 1);
+        } catch (e) {}
+    }
 
-    var lblVersion = grpHeader.add("statictext", undefined, "v1.0");
-    lblVersion.alignment = ["right", "center"];
-    lblVersion.graphics.font = ScriptUI.newFont("Segoe UI", "BOLD", 10);
-    lblVersion.graphics.foregroundColor = lblVersion.graphics.newPen(
-        lblVersion.graphics.PenType.SOLID_COLOR, C_ACCENT, 1
-    );
+    function addDivider(parent) {
+        var d = parent.add("panel", undefined, "");
+        d.alignment = ["fill", "top"];
+        d.minimumSize.height = 1;
+        d.maximumSize.height = 1;
+        safeSetBg(d, COLORS.border);
+        return d;
+    }
 
-    // --- SECTION 1: PROJECT DIAGNOSTICS ---
-    var pnlDiag = win.add("panel", undefined, "PROJECT DIAGNOSTICS");
-    pnlDiag.orientation = "column";
-    pnlDiag.alignChildren = ["fill", "top"];
-    pnlDiag.spacing = 6;
-    pnlDiag.margins = 8;
+    function trimStr(s) {
+        return String(s || "").replace(/^\s+|\s+$/g, "");
+    }
 
-    var grpScanRow = pnlDiag.add("group");
-    grpScanRow.orientation = "row";
-    grpScanRow.alignChildren = ["fill", "center"];
-    grpScanRow.spacing = 6;
+    function getTargetComps(activeCompOnly) {
+        var proj = app.project;
+        var comps = [];
+        if (!proj) return comps;
 
-    var btnScan = grpScanRow.add("button", undefined, "1. Scan Project");
-    btnScan.alignment = ["fill", "center"];
-    btnScan.preferredSize.height = 28;
+        if (activeCompOnly) {
+            var active = proj.activeItem;
+            if (active instanceof CompItem) {
+                comps.push(active);
+            }
+            return comps;
+        }
 
-    var btnClear = grpScanRow.add("button", undefined, "Clear");
-    btnClear.alignment = ["right", "center"];
-    btnClear.preferredSize = [55, 28];
+        for (var i = 1; i <= proj.numItems; i++) {
+            var item = proj.item(i);
+            if (item instanceof CompItem) comps.push(item);
+        }
+        return comps;
+    }
 
-    var txtReport = pnlDiag.add("edittext", [0, 0, 300, 220], "Ready. Click '1. Scan Project'.", {
-        multiline: true,
-        readonly: true,
-        scrollable: true
-    });
-    txtReport.alignment = ["fill", "fill"];
-    txtReport.graphics.backgroundColor = txtReport.graphics.newBrush(
-        txtReport.graphics.BrushType.SOLID_COLOR, [0.09, 0.10, 0.12, 1]
-    );
-    txtReport.graphics.foregroundColor = txtReport.graphics.newPen(
-        txtReport.graphics.PenType.SOLID_COLOR, C_TEXT_DIM, 1
-    );
-    txtReport.graphics.font = ScriptUI.newFont("Segoe UI", "REGULAR", 11);
-
-    // --- SECTION 2: ONE-CLICK OPTIMIZERS ---
-    var pnlOpt = win.add("panel", undefined, "ONE-CLICK OPTIMIZERS");
-    pnlOpt.orientation = "column";
-    pnlOpt.alignChildren = ["fill", "top"];
-    pnlOpt.spacing = 6;
-    pnlOpt.margins = 8;
-
-    var btnClean  = pnlOpt.add("button", undefined, "2. Clean & Merge (AE Bins Only)");
-    var btnDraft  = pnlOpt.add("button", undefined, "3. Draft Mode: OFF (All Comps)");
-    var btnFreeze = pnlOpt.add("button", undefined, "4. Freeze / Unfreeze Expressions");
-    var btnPurge  = pnlOpt.add("button", undefined, "5. Purge All Memory & Cache");
-
-    btnClean.preferredSize.height  = 28;
-    btnDraft.preferredSize.height  = 28;
-    btnFreeze.preferredSize.height = 28;
-    btnPurge.preferredSize.height  = 28;
-
-    var isDraftActive = false;
-    var draftStateCache = [];
-
-    // --- HELPER FUNCTIONS ---
-    function getProjectFolder(item) {
+    function getItemBinPath(item) {
         var parts = [];
-        var parent = item.parentFolder;
-        while (parent && parent.name !== "Root") {
-            parts.unshift(parent.name);
-            parent = parent.parentFolder;
-        }
-        return parts.length > 0 ? parts.join(" > ") : "Project Root";
+        var curr = item;
+        try {
+            while (curr && curr.parentFolder && curr.parentFolder !== app.project.rootFolder) {
+                parts.unshift(curr.parentFolder.name);
+                curr = curr.parentFolder;
+            }
+        } catch (e) {}
+        return parts.length ? ("/" + parts.join("/") + "/") : "/Root/";
     }
 
-    function getUsedComps(item) {
-        if (!item.usedIn || item.usedIn.length === 0) {
-            return "AE Bin: " + getProjectFolder(item);
+    function hasActiveExpression(prop) {
+        if (!prop || prop.propertyType !== PropertyType.PROPERTY) return false;
+        try {
+            if (!prop.canSetExpression) return false;
+            var expr = prop.expression;
+            return Boolean(expr && trimStr(expr).length > 0);
+        } catch (e) {
+            return false;
         }
-        var names = [];
-        for (var c = 0; c < item.usedIn.length; c++) {
-            names.push(item.usedIn[c].name);
-        }
-        return "Comp: " + names.join(", ");
     }
 
-    function getSafeFootageKey(item) {
-        if (!item.file) return null;
-        return item.file.fsName + "::" + item.name;
-    }
+    function collectExpressionsInGroup(group, comp, layer, outList) {
+        if (!group || !group.numProperties) return;
+        for (var i = 1; i <= group.numProperties; i++) {
+            var prop = null;
+            try {
+                prop = group.property(i);
+            } catch (e) {
+                prop = null;
+            }
+            if (!prop) continue;
 
-    function getHeavyExpressionReasons(expr) {
-        var reasons = [];
-        if (expr.indexOf("sourceRectAtTime") !== -1) {
-            reasons.push("measures text or shape bounds");
-        }
-        if (expr.indexOf("sampleImage") !== -1) {
-            reasons.push("reads colors from image pixels");
-        }
-        if (expr.indexOf("valueAtTime") !== -1) {
-            reasons.push("looks up values at another time");
-        }
-        return reasons;
-    }
-
-    function isHeavyExpression(expr) {
-        return getHeavyExpressionReasons(expr).length > 0;
-    }
-
-    function findHeavyExpressions(propGroup, compName, layerName, issueList) {
-        for (var p = 1; p <= propGroup.numProperties; p++) {
-            var prop = propGroup.property(p);
             if (prop.propertyType === PropertyType.PROPERTY) {
-                if (prop.canSetExpression && prop.expressionEnabled && prop.expression !== "") {
-                    if (isHeavyExpression(prop.expression)) {
-                        issueList.push("• " + compName + " > " + layerName + " > " + prop.name);
-                    }
+                if (hasActiveExpression(prop)) {
+                    var exprText = prop.expression;
+                    outList.push({
+                        comp: comp,
+                        layer: layer,
+                        prop: prop,
+                        enabled: Boolean(prop.expressionEnabled),
+                        expression: exprText,
+                        isHeavy: HEAVY_REGEX.test(exprText)
+                    });
                 }
-            } else if (prop.propertyType === PropertyType.INDEXED_GROUP || prop.propertyType === PropertyType.NAMED_GROUP) {
-                findHeavyExpressions(prop, compName, layerName, issueList);
+            } else if (
+                prop.propertyType === PropertyType.INDEXED_GROUP ||
+                prop.propertyType === PropertyType.NAMED_GROUP
+            ) {
+                collectExpressionsInGroup(prop, comp, layer, outList);
             }
         }
     }
 
-    function deselectAllLayers(comp) {
-        for (var i = 1; i <= comp.numLayers; i++) {
-            comp.layer(i).selected = false;
+    function collectProjectExpressions(activeCompOnly) {
+        var items = [];
+        var comps = getTargetComps(activeCompOnly);
+        for (var i = 0; i < comps.length; i++) {
+            var comp = comps[i];
+            for (var l = 1; l <= comp.numLayers; l++) {
+                var layer = comp.layer(l);
+                collectExpressionsInGroup(layer, comp, layer, items);
+            }
         }
+        return items;
     }
 
-    function getPropertyMatchPath(rootLayer, prop) {
-        var path = [];
+    function getPropertyPath(layer, prop) {
+        var steps = [];
         var curr = prop;
-        while (curr && curr !== rootLayer) {
-            path.unshift(curr.matchName);
-            curr = curr.parentProperty;
+        while (curr && curr !== layer) {
+            var matchName = "";
+            var propIndex = -1;
+            try {
+                matchName = curr.matchName || "";
+                propIndex = curr.propertyIndex;
+            } catch (e) {}
+            steps.unshift({ m: matchName, i: propIndex, n: curr.name || "" });
+            try {
+                curr = curr.parentProperty;
+            } catch (e2) {
+                curr = null;
+            }
         }
-        return path.join("|");
+        return steps;
     }
 
-    function getPropertyNamePath(rootLayer, prop) {
-        var path = [];
-        var curr = prop;
-        while (curr && curr !== rootLayer) {
-            path.unshift(curr.name);
-            curr = curr.parentProperty;
-        }
-        return path.join(" > ");
-    }
-
-    function resolvePropertyMatchPath(rootLayer, pathStr) {
-        var parts = pathStr.split("|");
-        var curr = rootLayer;
-        for (var i = 0; i < parts.length; i++) {
-            if (!curr) return null;
-            curr = curr.property(parts[i]);
+    function resolvePropertyPath(layer, steps) {
+        if (!layer || !steps || steps.length === 0) return null;
+        var curr = layer;
+        for (var s = 0; s < steps.length; s++) {
+            var step = steps[s];
+            var next = null;
+            if (step.i > 0 && curr.numProperties >= step.i) {
+                try {
+                    var candidate = curr.property(step.i);
+                    if (candidate && (!step.m || candidate.matchName === step.m)) {
+                        next = candidate;
+                    }
+                } catch (e) {}
+            }
+            if (!next && step.m) {
+                try {
+                    next = curr.property(step.m);
+                } catch (e2) {}
+            }
+            if (!next) return null;
+            curr = next;
         }
         return curr;
     }
 
-    function checkCompHasFrozenExpressions(comp) {
-        for (var i = 1; i <= comp.numLayers; i++) {
-            if ((comp.layer(i).comment || "").indexOf("[CC_EXPR_START]") !== -1) {
-                return true;
-            }
+    function readFrozenEntries(comment) {
+        var text = String(comment || "");
+        var start = text.indexOf(FREEZE_JSON_TAG);
+        var end = text.indexOf(FREEZE_JSON_END);
+        if (start === -1 || end === -1 || end <= start) {
+            return { entries: [], rawBlock: null };
         }
-        return false;
+        var rawBlock = text.substring(start, end + FREEZE_JSON_END.length);
+        var payload = text.substring(start + FREEZE_JSON_TAG.length, end);
+        try {
+            var parsed = eval("(" + payload + ")");
+            if (parsed && parsed.length >= 0) {
+                return { entries: parsed, rawBlock: rawBlock };
+            }
+        } catch (e) {}
+        return { entries: [], rawBlock: rawBlock };
     }
 
-    function collectAndBakeHeavyExpressions(rootLayer, propGroup, records, bakeCmdId, reportDetails) {
-        for (var i = 1; i <= propGroup.numProperties; i++) {
-            var prop = propGroup.property(i);
+    function writeFrozenEntries(layer, entries) {
+        var comment = String(layer.comment || "");
+        var existing = readFrozenEntries(comment);
+        var stripped = existing.rawBlock
+            ? trimStr(comment.replace(existing.rawBlock, ""))
+            : trimStr(comment);
 
-            if (prop.propertyType === PropertyType.PROPERTY) {
-                if (prop.canSetExpression && prop.expressionEnabled && prop.expression !== "") {
-                    var expr = prop.expression;
-                    if (isHeavyExpression(expr)) {
-                        var propPath = getPropertyMatchPath(rootLayer, prop);
-
-                        deselectAllLayers(rootLayer.containingComp);
-                        prop.selected = true;
-                        app.executeCommand(bakeCmdId);
-                        prop.selected = false;
-
-                        records.push(propPath + ":::" + encodeURIComponent(expr));
-                        reportDetails.push(
-                            "Composition: " + rootLayer.containingComp.name +
-                            "\nProject folder: " + getProjectFolder(rootLayer.containingComp) +
-                            "\nLayer No.: " + rootLayer.index + " - " + rootLayer.name +
-                            "\nSetting: " + getPropertyNamePath(rootLayer, prop) +
-                            "\nWhy it may slow previews: " +
-                            getHeavyExpressionReasons(expr).join("; ") + "."
-                        );
-                    }
-                }
-            } else if (prop.propertyType === PropertyType.INDEXED_GROUP || prop.propertyType === PropertyType.NAMED_GROUP) {
-                collectAndBakeHeavyExpressions(rootLayer, prop, records, bakeCmdId, reportDetails);
-            }
-        }
-    }
-
-    function freezeHeavyExpressionsInComp(comp, reportDetails) {
-        var bakeCmdId = app.findMenuCommandId("Convert Expression to Keyframes");
-        if (!bakeCmdId) {
-            throw new Error("Could not locate 'Convert Expression to Keyframes' menu command.");
-        }
-
-        var totalFrozen = 0;
-        deselectAllLayers(comp);
-
-        for (var i = 1; i <= comp.numLayers; i++) {
-            var layer = comp.layer(i);
-            if (layer.locked) continue;
-
-            var records = [];
-            collectAndBakeHeavyExpressions(layer, layer, records, bakeCmdId, reportDetails);
-
-            if (records.length > 0) {
-                var payload = "\n[CC_EXPR_START]\n" + records.join("\n[CC_PROP_SPLIT]\n") + "\n[CC_EXPR_END]";
-                layer.comment = (layer.comment || "") + payload;
-                totalFrozen += records.length;
-            }
-        }
-
-        deselectAllLayers(comp);
-        return totalFrozen;
-    }
-
-    function unfreezeExpressionsInComp(comp) {
-        var totalRestored = 0;
-
-        for (var i = 1; i <= comp.numLayers; i++) {
-            var layer = comp.layer(i);
-            var comment = layer.comment || "";
-            var startIdx = comment.indexOf("[CC_EXPR_START]");
-            var endIdx = comment.indexOf("[CC_EXPR_END]");
-
-            if (startIdx !== -1 && endIdx !== -1) {
-                var block = comment.substring(startIdx + 15, endIdx).replace(/^\s+|\s+$/g, "");
-                var entries = block.split("\n[CC_PROP_SPLIT]\n");
-
-                for (var j = 0; j < entries.length; j++) {
-                    var parts = entries[j].split(":::");
-                    if (parts.length === 2) {
-                        var prop = resolvePropertyMatchPath(layer, parts[0]);
-                        var restoredExpr = decodeURIComponent(parts[1]);
-
-                        if (prop && prop.canSetExpression) {
-                            while (prop.numKeys > 0) {
-                                prop.removeKey(1);
-                            }
-                            prop.expression = restoredExpr;
-                            prop.expressionEnabled = true;
-                            totalRestored++;
-                        }
-                    }
-                }
-
-                var before = comment.substring(0, startIdx);
-                var after = comment.substring(endIdx + 13);
-                layer.comment = (before + after).replace(/\s+$/, "");
-            }
-        }
-
-        return totalRestored;
-    }
-
-    // --- CLEAR LOG ---
-    btnClear.onClick = function () {
-        txtReport.text = "Log cleared.";
-    };
-
-    // --- ACTION 1: SCAN PROJECT HEALTH ---
-    btnScan.onClick = function () {
-        var proj = app.project;
-        if (!proj || proj.numItems === 0) {
-            txtReport.text = "Project is empty. Open a project to scan.";
+        if (!entries || entries.length === 0) {
+            layer.comment = stripped;
             return;
         }
 
-        var totalComps = 0;
-        var unusedList = [];
-        var duplicateList = [];
-        var oversizedList = [];
-        var heavyExprList = [];
-        var footageKeys = {};
+        function esc(str) {
+            return String(str || "")
+                .replace(/\\/g, "\\\\")
+                .replace(/"/g, '\\"')
+                .replace(/\r/g, "\\r")
+                .replace(/\n/g, "\\n");
+        }
+
+        var serializedItems = [];
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i];
+            var pathArr = [];
+            for (var p = 0; p < e.path.length; p++) {
+                var st = e.path[p];
+                pathArr.push('{"m":"' + esc(st.m) + '","i":' + Number(st.i || -1) + ',"n":"' + esc(st.n) + '"}');
+            }
+            serializedItems.push(
+                '{"path":[' + pathArr.join(",") + '],' +
+                '"expr":"' + esc(e.expr) + '",' +
+                '"prevKeys":' + Number(e.prevKeys || 0) + '}'
+            );
+        }
+
+        var block = FREEZE_JSON_TAG + "[" + serializedItems.join(",") + "]" + FREEZE_JSON_END;
+        layer.comment = stripped ? (stripped + " " + block) : block;
+    }
+
+    function auditProject(activeCompOnly) {
+        var proj = app.project;
+        var lines = [];
+        var exprList = collectProjectExpressions(activeCompOnly);
+        var heavyCount = 0;
+        var disabledExprCount = 0;
+        var emptyComps = 0;
+        var over4K = 0;
+        var unusedItems = 0;
+        var footageMap = {};
+        var duplicateCount = 0;
+
+        if (!proj) {
+            state.lastScan = {
+                expressions: 0,
+                heavyExpressions: 0,
+                duplicates: 0,
+                unused: 0,
+                emptyComps: 0,
+                over4K: 0,
+                report: "No open project."
+            };
+            return state.lastScan;
+        }
+
+        for (var e = 0; e < exprList.length; e++) {
+            if (exprList[e].isHeavy) heavyCount++;
+            if (!exprList[e].enabled) disabledExprCount++;
+        }
+
+        var comps = getTargetComps(activeCompOnly);
+        for (var c = 0; c < comps.length; c++) {
+            var comp = comps[c];
+            if (comp.numLayers === 0) {
+                emptyComps++;
+                lines.push("[Empty Comp] " + comp.name);
+            }
+            if (comp.width > 4096 || comp.height > 4096) {
+                over4K++;
+                lines.push("[>4K Comp] " + comp.name + " (" + comp.width + "x" + comp.height + ")");
+            }
+        }
 
         for (var i = 1; i <= proj.numItems; i++) {
             var item = proj.item(i);
-
-            if (item instanceof CompItem) {
-                totalComps++;
-
-                if (item.usedIn.length === 0 && item.layers.length === 0) {
-                    unusedList.push("• Empty Comp: " + item.name + " [" + getProjectFolder(item) + "]");
-                }
-
-                for (var l = 1; l <= item.numLayers; l++) {
-                    var layer = item.layer(l);
-                    findHeavyExpressions(layer, item.name, layer.name, heavyExprList);
-                }
-            } else if (item instanceof FootageItem && !(item.mainSource instanceof SolidSource)) {
-                if (!item.usedIn || item.usedIn.length === 0) {
-                    unusedList.push("• Unused: " + item.name + " [" + getProjectFolder(item) + "]");
-                }
-
-                var safeKey = getSafeFootageKey(item);
-                if (safeKey) {
-                    if (footageKeys[safeKey]) {
-                        duplicateList.push("• Duplicate: " + item.name + " [" + getProjectFolder(item) + "]");
-                    } else {
-                        footageKeys[safeKey] = item;
+            if (item instanceof FootageItem && !(item.mainSource instanceof SolidSource)) {
+                if (item.usedIn.length === 0) unusedItems++;
+                try {
+                    if (item.file) {
+                        var key = item.file.fsName.toLowerCase();
+                        if (footageMap[key]) duplicateCount++;
+                        else footageMap[key] = item;
                     }
-                }
-
+                } catch (err) {}
                 if (item.width > 4096 || item.height > 4096) {
-                    oversizedList.push("• >4K (" + item.width + "x" + item.height + "): " + item.name + " [" + getProjectFolder(item) + "]");
+                    over4K++;
+                    lines.push("[>4K Footage] " + item.name + " (" + item.width + "x" + item.height + ")");
                 }
             }
         }
 
-        var report = [
-            "PROJECT HEALTH",
-            "Comps: " + totalComps + " | Unused: " + unusedList.length + " | Dupes: " + duplicateList.length,
-            ">4K: " + oversizedList.length + " | Heavy Expr: " + heavyExprList.length
+        var headerLines = [
+            "Scope: " + (activeCompOnly ? "Active Comp" : "Entire Project"),
+            "Active/JS Expressions: " + exprList.length + " (Heavy: " + heavyCount + ", Disabled: " + disabledExprCount + ")",
+            "Duplicate Footage Refs: " + duplicateCount,
+            "Unused Project Items: " + unusedItems,
+            "Empty Comps: " + emptyComps,
+            ">4K Items: " + over4K,
+            "----------------------------------------"
         ];
 
-        if (unusedList.length > 0) {
-            report.push("\nUNUSED\n" + unusedList.slice(0, 12).join("\n"));
-        }
-        if (duplicateList.length > 0) {
-            report.push("\nDUPLICATES\n" + duplicateList.slice(0, 12).join("\n"));
-        }
-        if (oversizedList.length > 0) {
-            report.push("\nOVERSIZED\n" + oversizedList.slice(0, 12).join("\n"));
-        }
-        if (heavyExprList.length > 0) {
-            report.push("\nHEAVY EXPRESSIONS\n" + heavyExprList.slice(0, 12).join("\n"));
+        for (var k = 0; k < exprList.length; k++) {
+            var entry = exprList[k];
+            lines.push(
+                (entry.isHeavy ? "[HEAVY] " : "[EXPR]  ") +
+                entry.comp.name + " -> [" + entry.layer.index + "] " + entry.layer.name + " -> " + entry.prop.name
+            );
         }
 
-        txtReport.text = report.join("\n");
-    };
+        state.lastScan = {
+            expressions: exprList.length,
+            heavyExpressions: heavyCount,
+            duplicates: duplicateCount,
+            unused: unusedItems,
+            emptyComps: emptyComps,
+            over4K: over4K,
+            report: headerLines.concat(lines).join("\n")
+        };
 
-    // --- ACTION 2: CLEAN & MERGE AE PROJECT ITEMS ---
-    btnClean.onClick = function () {
+        return state.lastScan;
+    }
+
+    function cleanAndMergeBins() {
         var proj = app.project;
-        if (!proj || proj.numItems === 0) {
-            txtReport.text = "Nothing to clean—project is empty.";
-            return;
-        }
+        if (!proj) return { summary: "No open project.", details: [] };
 
-        app.beginUndoGroup("CleanComp: Clean & Merge");
-        var masterFiles = {};
-        var mergedCount = 0;
-        var mergedDetails = [];
+        var masterByPath = {};
+        var merged = 0;
+        var removedUnused = 0;
+        var details = [];
 
+        app.beginUndoGroup("CleanComp: Clean & Merge Bins");
         try {
-            for (var i = proj.numItems; i >= 1; i--) {
-                var item = proj.item(i);
-                if (!(item instanceof FootageItem) || (item.mainSource instanceof SolidSource) || !item.file) {
-                    continue;
-                }
-
-                var safeKey = getSafeFootageKey(item);
-                if (!safeKey) continue;
-
-                if (!masterFiles[safeKey]) {
-                    masterFiles[safeKey] = item;
-                    continue;
-                }
-
-                var masterItem = masterFiles[safeKey];
-                var compsUsingDup = item.usedIn || [];
-                var relinkedComps = [];
-                for (var c = 0; c < compsUsingDup.length; c++) {
-                    var comp = compsUsingDup[c];
-                    var compWasRelinked = false;
-                    for (var l = 1; l <= comp.numLayers; l++) {
-                        if (comp.layer(l).source === item) {
-                            comp.layer(l).replaceSource(masterItem, false);
-                            compWasRelinked = true;
-                        }
-                    }
-                    if (compWasRelinked) {
-                        relinkedComps.push(comp.name + " [" + getProjectFolder(comp) + "]");
-                    }
-                }
-
-                mergedDetails.push(
-                    "• " + item.name +
-                    "\n  Project panel bin: " + getProjectFolder(item) +
-                    "\n  Relinked comps: " +
-                    (relinkedComps.length > 0 ? relinkedComps.join(", ") : "None (bin-only item)")
-                );
-                item.remove();
-                mergedCount++;
-            }
-        } finally {
-            app.endUndoGroup();
-        }
-
-        txtReport.text =
-            "CLEAN & MERGE COMPLETE\n" +
-            "Duplicate project items merged: " + mergedCount +
-            (mergedDetails.length > 0
-                ? "\n\nREMOVED ITEMS\n" + mergedDetails.join("\n")
-                : "\nNo duplicate items found.") +
-            "\n\nSource files remain on disk. Press Ctrl+Z to undo.";
-    };
-
-    // --- ACTION 3: DRAFT MODE FOR ALL COMPS ---
-    btnDraft.onClick = function () {
-        var proj = app.project;
-        if (!proj || proj.numItems === 0) {
-            txtReport.text = "Project is empty.";
-            return;
-        }
-
-        var heavyMatchNames = [
-            "ADBE Gaussian Blur 2",
-            "ADBE Camera Lens Blur",
-            "ADBE Glo2",
-            "CC Force Motion Blur",
-            "ADBE Drop Shadow",
-            "ADBE Fractal Noise"
-        ];
-        var previousDraftState = isDraftActive;
-        var nextDraftState = !isDraftActive;
-        var affectedEffects = 0;
-
-        app.beginUndoGroup("CleanComp: Toggle Draft Mode");
-        try {
+            var footageItems = [];
             for (var i = 1; i <= proj.numItems; i++) {
-                var item = proj.item(i);
-                if (!(item instanceof CompItem)) continue;
+                var it = proj.item(i);
+                if (it instanceof FootageItem && !(it.mainSource instanceof SolidSource) && it.file) {
+                    footageItems.push(it);
+                }
+            }
 
-                item.motionBlur = !nextDraftState;
-                for (var l = 1; l <= item.numLayers; l++) {
-                    var layer = item.layer(l);
-                    if (layer.locked) continue;
+            for (var f = 0; f < footageItems.length; f++) {
+                var item = footageItems[f];
+                var key = item.file.fsName.toLowerCase();
+                if (!masterByPath[key]) {
+                    masterByPath[key] = item;
+                } else {
+                    var master = masterByPath[key];
+                    var masterBin = getItemBinPath(master);
+                    var dupBin = getItemBinPath(item);
+                    var swapped = 0;
 
-                    var fxGroup = layer.property("ADBE Effect Parade");
-                    if (!fxGroup) continue;
-                    for (var e = 1; e <= fxGroup.numProperties; e++) {
-                        var fx = fxGroup.property(e);
-                        for (var m = 0; m < heavyMatchNames.length; m++) {
-                            if (fx.matchName === heavyMatchNames[m]) {
-                                fx.enabled = !nextDraftState;
-                                affectedEffects++;
-                                break;
+                    for (var c = 1; c <= proj.numItems; c++) {
+                        var comp = proj.item(c);
+                        if (!(comp instanceof CompItem)) continue;
+                        for (var l = 1; l <= comp.numLayers; l++) {
+                            var layer = comp.layer(l);
+                            if (layer instanceof AVLayer && layer.source === item) {
+                                layer.replaceSource(master, false);
+                                merged++;
+                                swapped++;
+                                details.push(
+                                    "  @ " + comp.name + " > [" + layer.index + "] " + layer.name +
+                                    " (" + dupBin + item.name + " -> " + masterBin + master.name + ")"
+                                );
                             }
                         }
                     }
+
+                    if (swapped === 0) {
+                        details.push("[MERGED BIN REF] " + dupBin + item.name + " -> " + masterBin + master.name);
+                    }
                 }
             }
-        } catch (error) {
-            isDraftActive = previousDraftState;
-            throw error;
+
+            for (var u = proj.numItems; u >= 1; u--) {
+                var candidate = proj.item(u);
+                if (candidate instanceof FootageItem && !(candidate.mainSource instanceof SolidSource)) {
+                    if (candidate.usedIn.length === 0) {
+                        details.push("[REMOVED UNUSED] " + getItemBinPath(candidate) + candidate.name);
+                        candidate.remove();
+                        removedUnused++;
+                    }
+                }
+            }
         } finally {
             app.endUndoGroup();
         }
 
-        isDraftActive = nextDraftState;
-        btnDraft.text = isDraftActive
-            ? "3. Draft Mode: ON (All Comps)"
-            : "3. Draft Mode: OFF (All Comps)";
-        txtReport.text = isDraftActive
-            ? "DRAFT MODE ON\nHeavy effects disabled in all compositions: " + affectedEffects
-            : "DRAFT MODE OFF\nHeavy effects restored in all compositions: " + affectedEffects;
-    };
-
-    // --- ACTION 4: FREEZE / UNFREEZE HEAVY EXPRESSIONS ---
-    btnFreeze.onClick = function () {
-        var proj = app.project;
-        if (!proj || proj.numItems === 0) {
-            txtReport.text = "Project is empty.";
-            return;
-        }
-
-        var frozenCount = 0;
-        var restoredCount = 0;
-        var frozenDetails = [];
-        app.beginUndoGroup("CleanComp: Freeze or Unfreeze Expressions");
-        try {
-            var hasFrozenExpressions = false;
-            for (var i = 1; i <= proj.numItems; i++) {
-                var item = proj.item(i);
-                if (item instanceof CompItem && checkCompHasFrozenExpressions(item)) {
-                    hasFrozenExpressions = true;
-                    break;
-                }
-            }
-
-            for (var j = 1; j <= proj.numItems; j++) {
-                var comp = proj.item(j);
-                if (!(comp instanceof CompItem)) continue;
-                if (hasFrozenExpressions) {
-                    restoredCount += unfreezeExpressionsInComp(comp);
-                } else {
-                    frozenCount += freezeHeavyExpressionsInComp(comp, frozenDetails);
-                }
-            }
-        } catch (error) {
-            txtReport.text = "Freeze/Unfreeze failed:\n" + error.toString();
-            return;
-        } finally {
-            app.endUndoGroup();
-        }
-
-        txtReport.text = hasFrozenExpressions
-            ? "ORIGINAL EXPRESSIONS RESTORED\nExpressions restored: " + restoredCount
-            : "EXPRESSIONS CONVERTED TO KEYFRAMES\nItems converted: " + frozenCount +
-                (frozenDetails.length > 0
-                    ? "\n\nWHAT CHANGED\n" + frozenDetails.join("\n\n")
-                    : "\nNo expressions likely to slow previews were found.");
-    };
-
-    // --- ACTION 5: PURGE MEMORY AND CACHE ---
-    btnPurge.onClick = function () {
-        app.purge(PurgeTarget.ALL_CACHES);
-        txtReport.text = "Memory and disk cache purged.";
-    };
-
-    win.onResizing = win.onResize = function () {
-        this.layout.resize();
-    };
-
-    if (win instanceof Window) {
-        win.center();
-        win.show();
-    } else {
-        win.layout.layout(true);
+        return {
+            summary: "Merged " + merged + " refs, removed " + removedUnused + " unused",
+            details: details
+        };
     }
-})(this);
+
+    function toggleDraftMode(enable) {
+        var proj = app.project;
+        if (!proj) return "No open project.";
+
+        app.beginUndoGroup("CleanComp: Toggle Draft Mode");
+        try {
+            if (enable) {
+                state.draftSnapshot = [];
+                for (var i = 1; i <= proj.numItems; i++) {
+                    var comp = proj.item(i);
+                    if (!(comp instanceof CompItem)) continue;
+                    var layerStates = [];
+                    for (var l = 1; l <= comp.numLayers; l++) {
+                        var layer = comp.layer(l);
+                        layerStates.push({ layer: layer, motionBlur: layer.motionBlur });
+                        layer.motionBlur = false;
+                    }
+                    state.draftSnapshot.push({ comp: comp, layers: layerStates });
+                }
+                return "Draft Mode ON (motion blur paused).";
+            } else {
+                for (var s = 0; s < state.draftSnapshot.length; s++) {
+                    var entry = state.draftSnapshot[s];
+                    for (var r = 0; r < entry.layers.length; r++) {
+                        try {
+                            entry.layers[r].layer.motionBlur = entry.layers[r].motionBlur;
+                        } catch (e) {}
+                    }
+                }
+                state.draftSnapshot = [];
+                return "Draft Mode OFF (motion blur restored).";
+            }
+        } finally {
+            app.endUndoGroup();
+        }
+    }
+
+    function freezeExpressions(activeCompOnly) {
+        var targets = collectProjectExpressions(activeCompOnly);
+        if (targets.length === 0) {
+            return activeCompOnly
+                ? "No active expressions in active comp."
+                : "No active expressions in project.";
+        }
+
+        var baked = 0;
+        var alreadyDisabled = 0;
+        var skipped = [];
+        var entriesByLayer = {};
+
+        app.beginUndoGroup("CleanComp: Freeze Expressions");
+        try {
+            for (var i = 0; i < targets.length; i++) {
+                var t = targets[i];
+                var prop = t.prop;
+                var layer = t.layer;
+                var comp = t.comp;
+                var label = comp.name + " > [" + layer.index + "] " + layer.name + " -> " + prop.name;
+
+                if (!prop.expressionEnabled) {
+                    alreadyDisabled++;
+                    skipped.push(label + " (already disabled)");
+                    continue;
+                }
+                if (layer.locked) {
+                    skipped.push(label + " (locked)");
+                    continue;
+                }
+                if (!prop.canVaryOverTime) {
+                    skipped.push(label + " (static)");
+                    continue;
+                }
+
+                try {
+                    var keysBefore = prop.numKeys;
+                    var pathSteps = getPropertyPath(layer, prop);
+
+                    var layerKey = comp.id + "_" + layer.index;
+                    if (!entriesByLayer[layerKey]) {
+                        entriesByLayer[layerKey] = {
+                            layer: layer,
+                            list: readFrozenEntries(layer.comment).entries
+                        };
+                    }
+
+                    var pathSig = pathSteps.length + ":" + (pathSteps.length ? pathSteps[pathSteps.length - 1].m + "#" + pathSteps[pathSteps.length - 1].i : "");
+                    var exists = false;
+                    for (var r = 0; r < entriesByLayer[layerKey].list.length; r++) {
+                        var ex = entriesByLayer[layerKey].list[r];
+                        var exLast = ex.path && ex.path.length ? ex.path[ex.path.length - 1] : null;
+                        var exSig = (ex.path ? ex.path.length : 0) + ":" + (exLast ? exLast.m + "#" + exLast.i : "");
+                        if (exSig === pathSig) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) {
+                        entriesByLayer[layerKey].list.push({
+                            path: pathSteps,
+                            expr: t.expression,
+                            prevKeys: keysBefore
+                        });
+                    }
+
+                    comp.openInViewer();
+                    if (app.activeViewer) {
+                        try { app.activeViewer.setActive(); } catch (eAct) {}
+                    }
+
+                    var prevProps = [];
+                    for (var s = 0; s < comp.selectedProperties.length; s++) {
+                        prevProps.push(comp.selectedProperties[s]);
+                        comp.selectedProperties[s].selected = false;
+                    }
+                    for (var l = 1; l <= comp.numLayers; l++) {
+                        comp.layer(l).selected = (comp.layer(l) === layer);
+                    }
+
+                    prop.selected = true;
+                    app.executeCommand(2639);
+
+                    if (prop.numKeys > keysBefore || !prop.expressionEnabled) {
+                        baked++;
+                    } else {
+                        skipped.push(label + " (2639 no-op)");
+                    }
+
+                    prop.selected = false;
+                    for (var p = 0; p < prevProps.length; p++) {
+                        try { prevProps[p].selected = true; } catch (eSel) {}
+                    }
+                } catch (err) {
+                    skipped.push(label + " (" + err.toString() + ")");
+                }
+            }
+
+            for (var k in entriesByLayer) {
+                if (!entriesByLayer.hasOwnProperty(k)) continue;
+                writeFrozenEntries(entriesByLayer[k].layer, entriesByLayer[k].list);
+            }
+        } finally {
+            app.endUndoGroup();
+        }
+
+        if (skipped.length > 0) {
+            state.lastScan.report =
+                "Freeze summary: baked " + baked + ", disabled " + alreadyDisabled + ", skipped " + (skipped.length - alreadyDisabled) + "\n" +
+                skipped.join("\n") +
+                "\n========================================\n" +
+                (state.lastScan.report || "");
+        }
+
+        if (baked === 0 && alreadyDisabled > 0) {
+            return "All " + alreadyDisabled + " expression(s) already disabled.";
+        }
+        return "Baked " + baked + " property(s)" + (alreadyDisabled ? ", " + alreadyDisabled + " already disabled" : "") + ".";
+    }
+
+    function unfreezeExpressions(activeCompOnly) {
+        var comps = getTargetComps(activeCompOnly);
+        if (comps.length === 0) return "No target composition found.";
+
+        var restored = 0;
+        var missing = 0;
+
+        app.beginUndoGroup("CleanComp: Unfreeze Expressions");
+        try {
+            for (var i = 0; i < comps.length; i++) {
+                var comp = comps[i];
+                for (var l = 1; l <= comp.numLayers; l++) {
+                    var layer = comp.layer(l);
+                    var parsed = readFrozenEntries(layer.comment);
+                    if (!parsed.entries || parsed.entries.length === 0) continue;
+
+                    var remaining = [];
+                    for (var e = 0; e < parsed.entries.length; e++) {
+                        var entry = parsed.entries[e];
+                        var prop = resolvePropertyPath(layer, entry.path);
+                        if (!prop || !prop.canSetExpression) {
+                            missing++;
+                            remaining.push(entry);
+                            continue;
+                        }
+                        try {
+                            var keepFrom = Math.max(0, Number(entry.prevKeys || 0));
+                            while (prop.numKeys > keepFrom) {
+                                prop.removeKey(prop.numKeys);
+                            }
+                            prop.expression = entry.expr;
+                            prop.expressionEnabled = true;
+                            restored++;
+                        } catch (err) {
+                            missing++;
+                            remaining.push(entry);
+                        }
+                    }
+                    writeFrozenEntries(layer, remaining);
+                }
+            }
+        } finally {
+            app.endUndoGroup();
+        }
+
+        if (restored === 0 && missing === 0) {
+            return "No CleanComp frozen property records found.";
+        }
+        return "Restored " + restored + " expression(s)" + (missing ? ", " + missing + " unresolved" : ".");
+    }
+
+    function purgeCachesCrossPlatform() {
+        try {
+            app.purge(PurgeTarget.ALL_CACHES);
+            return "Purged memory & disk caches.";
+        } catch (e) {
+            try {
+                app.executeCommand(10200);
+                return "Triggered Purge All Memory & Disk Cache.";
+            } catch (err) {
+                return "Unable to purge caches automatically.";
+            }
+        }
+    }
+
+    function copyToClipboard(text) {
+        var str = String(text || "");
+        if (!str) return false;
+
+        try {
+            if (IS_MAC) {
+                var escapedMac = str.replace(/'/g, "'\\''");
+                system.callSystem("printf '%s' '" + escapedMac + "' | pbcopy");
+                return true;
+            } else {
+                var escapedWin = str.replace(/"/g, '""');
+                system.callSystem('cmd.exe /c echo "' + escapedWin + '" | clip');
+                return true;
+            }
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function buildUI(obj) {
+        var win = (obj instanceof Panel)
+            ? obj
+            : new Window("palette", "CleanComp", undefined, { resizeable: true });
+
+        win.orientation = "column";
+        win.alignChildren = ["fill", "top"];
+        win.spacing = 0;
+        win.margins = 0;
+        safeSetBg(win, COLORS.bg);
+
+        var header = win.add("group");
+        header.orientation = "row";
+        header.alignChildren = ["fill", "center"];
+        header.margins = [12, 10, 12, 8];
+
+        var title = header.add("statictext", undefined, "CleanComp");
+        title.graphics.font = ScriptUI.newFont("dialog", "BOLD", 12);
+        safeSetFg(title, COLORS.text);
+
+        var ver = header.add("statictext", undefined, SCRIPT_VERSION);
+        ver.alignment = ["right", "center"];
+        safeSetFg(ver, COLORS.muted);
+
+        addDivider(win);
+
+        var body = win.add("group");
+        body.orientation = "column";
+        body.alignChildren = ["fill", "top"];
+        body.alignment = ["fill", "fill"];
+        body.margins = [12, 10, 12, 10];
+        body.spacing = 8;
+
+        var card = body.add("group");
+        card.orientation = "column";
+        card.alignChildren = ["center", "center"];
+        card.alignment = ["fill", "top"];
+        card.margins = [10, 10, 10, 10];
+        card.spacing = 3;
+        safeSetBg(card, COLORS.card);
+
+        var heroStat = card.add("statictext", undefined, "Ready to Audit");
+        heroStat.alignment = ["fill", "center"];
+        heroStat.justify = "center";
+        heroStat.graphics.font = ScriptUI.newFont("dialog", "BOLD", 13);
+        safe
