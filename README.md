@@ -5,7 +5,7 @@ Lightweight, single-view ScriptUI utility panel for Adobe After Effects (`v1.1.0
 
 ![CleanComp v1.1 UI](docs/ui-v1.1.png)
 
-![Demo](demo.gif)
+
 
 ## Lightweight Performance Footprint
 Built with native ExtendScript / ScriptUI (no heavy CEP browser processes or background daemons):
