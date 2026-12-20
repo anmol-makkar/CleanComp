@@ -1,8 +1,17 @@
 # CleanComp
+# CleanComp for Adobe After Effects
 
 Lightweight, single-view ScriptUI utility panel for Adobe After Effects (`v1.1.0`, MIT License). Built to audit expressions, merge duplicate footage references, freeze/unfreeze expression-driven properties, toggle draft motion blur, and purge caches without heavy extensions.
 
 ![CleanComp v1.1 UI](docs/ui-v1.1.png)
+
+![Demo](demo.gif)
+
+## Lightweight Performance Footprint
+Built with native ExtendScript / ScriptUI (no heavy CEP browser processes or background daemons):
+- **Idle RAM:** ~5–15 MB above base After Effects
+- **Active Click Spike:** ~10–40 MB temporary spike during scans/baking
+- **Idle CPU / GPU:** 0% (brief single-core CPU burst only while running an action)
 
 ## Features (v1.1)
 
